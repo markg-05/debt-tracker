@@ -97,5 +97,24 @@ $$;
 revoke all on function public.tab_sync(text, jsonb) from public, anon, authenticated;
 grant execute on function public.tab_sync(text, jsonb) to anon;
 
+-- Keep-alive: Supabase pauses Free projects after a week without enough database
+-- activity. A scheduled GitHub Action calls this every couple of days. It runs a
+-- real query but returns nothing about the tab, so it needs no passcode.
+create or replace function public.tab_ping()
+returns text
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+begin
+  perform count(*) from tab.entries;
+  return 'ok';
+end;
+$$;
+
+revoke all on function public.tab_ping() from public, anon, authenticated;
+grant execute on function public.tab_ping() to anon;
+
 -- Then set the passcode:
 -- insert into tab.config (key_hash) values (encode(sha256(convert_to('your-passcode', 'UTF8')), 'hex'));

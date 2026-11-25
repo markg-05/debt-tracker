@@ -21,7 +21,8 @@ The shared tab lives in its own Supabase project on the Free plan, in a `tab` sc
 - **Set up a phone** once: open an invite link (Settings → Share invite link on a phone that's already set up), or paste the passcode into Settings → Passcode. On iPhone, a Home Screen app keeps its own storage, so paste the passcode in there too.
 - Both phones saving at once is fine; the server merges atomically.
 - Offline changes stay on the phone and save next time it's online.
-- **If sync stops working**, check whether Supabase paused the project. Free projects can pause after a week of low activity; resume it from the dashboard within 90 days.
+- **Keep-alive:** Free projects pause after a week of low database activity, so [`keepalive.yml`](.github/workflows/keepalive.yml) calls `public.tab_ping()` every two days. It runs a real query and returns only `"ok"`. GitHub turns off scheduled workflows after 60 days with no repo activity; re-enable it under Actions if you get that email.
+- **If sync stops working**, check whether Supabase paused the project (a failed keep-alive run is the first sign) and resume it from the dashboard.
 - **Change the passcode** in the Supabase SQL editor, then re-enter it on both phones:
   ```sql
   update tab.config set key_hash = encode(sha256(convert_to('new-passcode', 'UTF8')), 'hex');
