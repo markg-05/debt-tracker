@@ -1,0 +1,35 @@
+# Supabase pauses Free projects after a week without enough database activity.
+# This runs a small real query (public.tab_ping, see schema.sql) every two days.
+#
+# Set two repository variables (Settings → Secrets and variables → Actions →
+# Variables) to turn it on:
+#   SUPABASE_URL              e.g. https://abcdefghijklmnop.supabase.co
+#   SUPABASE_PUBLISHABLE_KEY  the same key as in config.js
+# Without them the job is skipped.
+name: Keep Supabase awake
+
+on:
+  schedule:
+    - cron: '17 9 */2 * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    if: vars.SUPABASE_URL != '' && vars.SUPABASE_PUBLISHABLE_KEY != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping the database
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          body=$(curl -sS --retry 3 --retry-delay 20 --retry-all-errors --fail-with-body \
+            -X POST "${SUPABASE_URL%/}/rest/v1/rpc/tab_ping" \
+            -H "apikey: ${SUPABASE_KEY}" \
+            -H 'Content-Type: application/json' \
+            -d '{}')
+          echo "$body"
+          [ "$body" = '"ok"' ] || { echo "::error::Unexpected response — is the project paused, or is tab_ping missing?"; exit 1; }

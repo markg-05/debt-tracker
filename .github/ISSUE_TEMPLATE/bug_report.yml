@@ -1,0 +1,33 @@
+name: Bug report
+description: Something isn't working
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the app
+        2. Tap …
+  - type: input
+    id: device
+    attributes:
+      label: Device and browser
+      placeholder: e.g. iPhone 15, iOS 18, Home Screen app
+  - type: dropdown
+    id: sync
+    attributes:
+      label: Sync
+      options:
+        - Supabase sync is set up
+        - Single-device mode (no Supabase project)
+  - type: markdown
+    attributes:
+      value: Please don't paste your passcode, invite link or Supabase keys.
