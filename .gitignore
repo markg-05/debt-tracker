@@ -1,5 +1,6 @@
 .DS_Store
 .claude/
 
-# local secrets
+# local secrets, e.g. a note of your passcode
 *.local.txt
+*.local.js

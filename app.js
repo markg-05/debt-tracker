@@ -1,7 +1,8 @@
 (() => {
   'use strict';
 
-  const KEY = 'marker.v1';
+  const CFG = window.TAB_CONFIG || {};
+  const KEY = 'thetab.v1';
   const $ = (sel, root = document) => root.querySelector(sel);
 
   // ───────── Icons, tags, methods ─────────
@@ -16,30 +17,51 @@
     dots: '<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="3"/>',
     cash: '<rect x="3" y="6.5" width="18" height="11" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6.5 9.5v5M17.5 9.5v5"/>',
     transfer: '<path d="M4 9h14l-3.5-3.5M20 15H6l3.5 3.5"/>',
+    card: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 10h18M7 14.5h3"/>',
+    home: '<path d="M4 11l8-6.5 8 6.5M6 9.5v10h12v-10M10 19.5v-5h4v5"/>',
+    bag: '<path d="M5.5 8h13l-1 11.5h-11zM9 8V6.5a3 3 0 0 1 6 0V8"/>',
     check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   };
   const icon = (name) => `<svg viewBox="0 0 24 24" class="i" aria-hidden="true">${ICONS[name]}</svg>`;
 
-  const TAGS = [
-    { id: 'poker', label: 'Poker', icon: 'spade' },
-    { id: 'blackjack', label: 'Blackjack', icon: 'cards' },
+  // tags and payment methods come from config.js; anything malformed is skipped
+  const options = (list, fallback, fallbackIcon) => {
+    const ok = (Array.isArray(list) ? list : []).filter((o) =>
+      o && typeof o.id === 'string' && /^[a-z0-9_-]{1,20}$/.test(o.id) && typeof o.label === 'string');
+    return (ok.length ? ok : fallback).map((o) => ({ ...o, icon: ICONS[o.icon] ? o.icon : fallbackIcon }));
+  };
+  const TAGS = options(CFG.tags, [
     { id: 'food', label: 'Food', icon: 'fork' },
     { id: 'drinks', label: 'Drinks', icon: 'glass' },
-    { id: 'ride', label: 'Ride', icon: 'car' },
-    { id: 'tickets', label: 'Tickets', icon: 'ticket' },
     { id: 'other', label: 'Other', icon: 'dots' },
-  ];
-  const METHODS = [
+  ], 'dots');
+  const METHODS = options(CFG.methods, [
     { id: 'cash', label: 'Cash', icon: 'cash' },
-    { id: 'etransfer', label: 'E-transfer', icon: 'transfer' },
-  ];
+    { id: 'transfer', label: 'Transfer', icon: 'transfer' },
+  ], 'check');
+  const BUMPS = (Array.isArray(CFG.bumps) ? CFG.bumps : [5, 10, 20, 50, 100])
+    .filter((n) => Number.isFinite(n) && n > 0).slice(0, 6);
   const TAG = Object.fromEntries(TAGS.map((t) => [t.id, t]));
   const METHOD = Object.fromEntries(METHODS.map((m) => [m.id, m]));
 
   // ───────── State ─────────
 
-  const DEFAULT_NAMES = { a: 'Mark', b: 'Milo' };
-  const ME_KEY = 'marker.me';
+  const cfgName = (seat, fallback) => {
+    const n = CFG.names && typeof CFG.names[seat] === 'string' ? CFG.names[seat].trim().slice(0, 20) : '';
+    return n || fallback;
+  };
+  const DEFAULT_NAMES = { a: cfgName('a', 'Alex'), b: cfgName('b', 'Sam') };
+  const ME_KEY = 'thetab.me';
+
+  // Supabase project from config.js; without one the tab stays on this device
+  const DB = {
+    url: typeof CFG.supabaseUrl === 'string' && CFG.supabaseUrl.trim()
+      ? CFG.supabaseUrl.trim().replace(/\/+$/, '') + '/rest/v1/rpc/tab_sync'
+      : '',
+    key: typeof CFG.supabaseKey === 'string' ? CFG.supabaseKey.trim() : '',
+  };
+  // single-device mode: nobody else to approve anything, so entries count right away
+  const SOLO = !DB.url || !DB.key;
 
   let state = load();
   const draft = { kind: 'debt', from: 'b', tag: null, method: null };
@@ -71,7 +93,7 @@
   }
   defaultDebtor();
   const name = (p) => state.players[p] || DEFAULT_NAMES[p];
-  // two letters when both names start the same (Mark & Milo → Ma, Mi)
+  // two letters when both names start the same (Sam & Sky → Sa, Sk)
   const initial = (p) => {
     const mine = name(p).trim();
     const theirs = name(other(p)).trim();
@@ -80,12 +102,12 @@
   };
   const live = () => state.entries.filter((e) => !e.deleted).sort((x, y) => x.ts - y.ts);
   // only entries both have approved count toward the balance
-  const counted = () => live().filter((e) => e.approved);
-  const pending = () => live().filter((e) => !e.approved);
+  const counted = () => live().filter((e) => e.approved || SOLO);
+  const pending = () => (SOLO ? [] : live().filter((e) => !e.approved));
   const approverOf = (e) => other(e.by);
   // deleting an approved entry needs an OK too; it keeps counting until then
   const deleteAsked = (e) => !e.deleted && e.delAsked > (e.delRefused || 0);
-  const deletions = () => counted().filter(deleteAsked);
+  const deletions = () => (SOLO ? [] : counted().filter(deleteAsked));
 
   // > 0 means b owes a; < 0 means a owes b.
   // A debt from X adds to X's side; a payment from X takes off X's side.
@@ -97,21 +119,26 @@
 
   // ───────── Formatting ─────────
 
-  const money = (cents) => {
-    const abs = Math.abs(cents);
-    return '$' + (abs / 100).toLocaleString('en-US', {
-      minimumFractionDigits: abs % 100 ? 2 : 0,
-      maximumFractionDigits: 2,
-    });
-  };
+  // amounts are stored in cents; whole amounts are shown without them
+  function currencyFormat(minFraction) {
+    const opts = { style: 'currency', minimumFractionDigits: minFraction, maximumFractionDigits: 2 };
+    try { return new Intl.NumberFormat(CFG.locale, { ...opts, currency: CFG.currency || 'USD' }); }
+    catch { return new Intl.NumberFormat('en-US', { ...opts, currency: 'USD' }); }
+  }
+  const WHOLE = currencyFormat(0);
+  const CENTS = currencyFormat(2);
+  const formatFor = (cents) => (Math.abs(cents) % 100 ? CENTS : WHOLE);
+  const money = (cents) => formatFor(cents).format(Math.abs(cents) / 100);
+  const SYMBOL = (WHOLE.formatToParts(0).find((p) => p.type === 'currency') || { value: '$' }).value;
   const esc = (s) =>
     String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
   const sentence = (e) => `${name(e.from)} ${e.kind === 'debt' ? 'owes' : 'paid'} ${name(other(e.from))}`;
+  // a tag or method that's no longer in config.js still shows by its id
   const labelOf = (e) =>
     e.kind === 'payout'
-      ? (METHOD[e.method] ? METHOD[e.method].label : 'Payment')
-      : (TAG[e.tag] ? TAG[e.tag].label : '');
+      ? (METHOD[e.method] ? METHOD[e.method].label : e.method || 'Payment')
+      : (TAG[e.tag] ? TAG[e.tag].label : e.tag || '');
   const titleOf = (e) => e.note || labelOf(e) || 'Debt';
   const iconOf = (e) =>
     e.kind === 'payout' ? (METHOD[e.method] ? METHOD[e.method].icon : 'check') : (TAG[e.tag] ? TAG[e.tag].icon : 'dots');
@@ -168,10 +195,10 @@
 
   function paintFigure(cents) {
     el.figure.classList.toggle('even', cents === 0);
-    if (cents === 0) { el.figure.textContent = '$0'; return; }
-    const [whole, frac] = (Math.abs(cents) / 100).toFixed(2).split('.');
-    const wholeStr = '$' + Number(whole).toLocaleString('en-US');
-    el.figure.innerHTML = frac === '00' ? wholeStr : `${wholeStr}<span class="cents">.${frac}</span>`;
+    const parts = formatFor(cents).formatToParts(Math.abs(cents) / 100);
+    el.figure.innerHTML = parts.map((p) =>
+      p.type === 'decimal' || p.type === 'fraction' ? `<span class="cents">${esc(p.value)}</span>` : esc(p.value)
+    ).join('');
   }
 
   function tweenFigure(to) {
@@ -254,7 +281,7 @@
     el.submit.textContent = !cents
       ? 'Enter an amount'
       : needsMethod
-        ? 'Choose cash or e-transfer'
+        ? 'Choose how it was paid'
         : draft.kind === 'debt'
           ? `Add ${money(cents)} to the tab`
           : `Record ${money(cents)} payment`;
@@ -435,10 +462,10 @@
         <div><dt>${e.kind === 'payout' ? 'Method' : 'Tag'}</dt><dd>${label ? esc(label) : '—'}</dd></div>
         <div><dt>Note</dt><dd>${e.note ? esc(e.note) : '—'}</dd></div>
         <div><dt>When</dt><dd>${esc(d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }))}, ${timeLabel(e.ts)}</dd></div>
-        <div><dt>Approval</dt><dd>${e.approved ? 'Approved by both' : approverOf(e) === me ? 'Waiting for your OK' : `Waiting for ${esc(name(approverOf(e)))}`}</dd></div>
+        ${SOLO ? '' : `<div><dt>Approval</dt><dd>${e.approved ? 'Approved by both' : approverOf(e) === me ? 'Waiting for your OK' : `Waiting for ${esc(name(approverOf(e)))}`}</dd></div>`}
         ${asked ? `<div><dt>Delete</dt><dd>${confirmer === me ? 'Waiting for your OK' : `Waiting for ${esc(name(confirmer))}`}</dd></div>` : ''}
       </dl>
-      ${!e.approved && approverOf(e) === me
+      ${!e.approved && approverOf(e) === me && !SOLO
         ? `<div class="actions">
         <button type="button" class="secondary" data-reject="${e.id}">Reject</button>
         <button type="button" class="primary" data-approve="${e.id}">Approve</button>
@@ -503,7 +530,7 @@
     if (btn.dataset.approve) approve(e);
     else if (btn.dataset.keep) keep(e, e.delBy === me ? 'Delete request canceled' : 'Entry kept');
     // an entry nobody has approved yet doesn't count, so it can go right away
-    else if (btn.dataset.delete && e.approved) askDelete(e);
+    else if (btn.dataset.delete && e.approved && !SOLO) askDelete(e);
     else remove(e, btn.dataset.reject ? 'Entry rejected' : 'Entry deleted');
     return true;
   }
@@ -516,6 +543,10 @@
     $('#nameA').value = state.players.a;
     $('#nameB').value = state.players.b;
     $('#passcodeInput').value = getPasscode();
+    for (const node of document.querySelectorAll('[data-sync-only]')) node.hidden = SOLO;
+    $('#syncHint').textContent = SOLO
+      ? 'Sync is off, so the tab lives only on this device. Add a Supabase project in config.js to share it between two phones.'
+      : 'Both phones share the tab through a database locked with this passcode. Enter it once per phone, or send the other phone an invite link.';
     $('#whoBtn span').textContent = me ? `This is ${name(me)}’s phone` : 'Choose whose phone this is';
     settings.showModal();
   });
@@ -545,6 +576,15 @@
 
   $('#wipeBtn').addEventListener('click', async () => {
     settings.close();
+    if (SOLO) {
+      if (!(await ask('Clear everything?', 'Every entry on this device is removed.', 'Clear all', { danger: true }))) return;
+      const now = Date.now();
+      for (const e of state.entries) if (!e.deleted) e.deleted = now;
+      save();
+      render();
+      toast('Cleared');
+      return;
+    }
     if (!me && !(await askWho())) return;
     const ok = await ask('Clear everything?', `Entries waiting for approval are removed now. ${name(other(me))} has to approve deleting the rest.`, 'Clear all', { danger: true });
     if (!ok) return;
@@ -562,22 +602,17 @@
   });
 
   // ───────── Sync ─────────
-  // The shared tab lives in a Supabase database, reachable only through one
-  // function, tab_sync: send it whatever this device has that the server might
-  // not, and it merges that in and hands back every entry. It's locked with a
-  // shared passcode, entered once per phone or opened from an invite link.
+  // The shared tab lives in a Supabase database (see schema.sql), reachable only
+  // through one function, tab_sync: send it whatever this device has that the
+  // server might not, and it merges that in and hands back every entry. It's
+  // locked with a shared passcode, entered once per phone or opened from an
+  // invite link. The project's URL and publishable key come from config.js.
 
-  const DB = {
-    url: 'https://mhttvkgwttkjiqayxorw.supabase.co/rest/v1/rpc/tab_sync',
-    key: 'sb_publishable_x5JIDRNi-RTFxjlWMLmX2w_jtj8gO6Z', // publishable; the passcode is the lock
-  };
-  const PASSCODE_KEY = 'marker.passcode';
+  const PASSCODE_KEY = 'thetab.passcode';
   const SAVE_DELAY = 6000; // longer than the undo window, so undone actions never leave the device
 
   const getPasscode = () => { try { return localStorage.getItem(PASSCODE_KEY) || ''; } catch { return ''; } };
   const setPasscode = (p) => { try { p ? localStorage.setItem(PASSCODE_KEY, p) : localStorage.removeItem(PASSCODE_KEY); } catch {} };
-  // left over from GitHub sync
-  try { localStorage.removeItem('marker.token'); } catch {}
 
   function clean(e) {
     if (!e || typeof e.id !== 'string' || !Number.isInteger(e.amount) || e.amount <= 0) return null;
@@ -586,12 +621,12 @@
       id: e.id.slice(0, 40), kind: e.kind, from: e.from, amount: e.amount,
       note: String(e.note || '').slice(0, 80), ts: e.ts,
     };
-    if (e.kind === 'debt') out.tag = TAG[e.tag] ? e.tag : null;
-    else out.method = METHOD[e.method] ? e.method : null;
+    const id = (v) => (typeof v === 'string' && /^[a-z0-9_-]{1,20}$/.test(v) ? v : null);
+    if (e.kind === 'debt') out.tag = id(e.tag);
+    else out.method = id(e.method);
     if (e.deleted) out.deleted = Number(e.deleted) || Date.now();
-    if (['a', 'b'].includes(e.by)) out.by = e.by;
-    // entries from before approvals existed count as approved
-    if (e.approved || !out.by) out.approved = Number(e.approved) || e.ts;
+    out.by = ['a', 'b'].includes(e.by) ? e.by : 'a';
+    if (e.approved) out.approved = Number(e.approved) || e.ts;
     if (e.delAsked && ['a', 'b'].includes(e.delBy)) { out.delAsked = Number(e.delAsked); out.delBy = e.delBy; }
     if (e.delRefused) out.delRefused = Number(e.delRefused);
     return out;
@@ -667,6 +702,7 @@
       syncing: ['Syncing…', 'Talking to the server'],
       ok: [`Synced ${time}`, 'Tap to check for new entries'],
       locked: ['Not set up', 'Add the passcode in Settings to sync'],
+      local: ['On this device', 'Sync is off: add a Supabase project in config.js to share the tab'],
       error: sync.error === 403
         ? ['Wrong passcode', 'The server rejected the passcode — check it in Settings']
         : ['Offline', 'Couldn’t reach the server. Changes are kept here; tap to retry'],
@@ -679,6 +715,7 @@
   function syncNow() {
     clearTimeout(saveTimer);
     saveTimer = 0;
+    if (SOLO) { setStatus('local'); return Promise.resolve(); }
     if (syncing) { again = true; return syncing; }
     // checked out here: returning inside the async body would clear `syncing` before it's set
     if (!getPasscode()) { setStatus('locked'); return Promise.resolve(); }
@@ -701,6 +738,7 @@
 
   // called after every change on this device
   function changed() {
+    if (SOLO) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(syncNow, SAVE_DELAY);
     setStatus('pending');
@@ -708,6 +746,7 @@
 
   // tapping the status syncs; without a working passcode it opens Settings instead
   $('#syncBtn').addEventListener('click', () => {
+    if (SOLO) { toast('Sync is off. See config.js to set it up'); return; }
     if (!needsPasscode()) { syncNow(); return; }
     $('#openSettings').click();
     $('#passcodeInput').focus();
@@ -828,7 +867,7 @@
     if (!cents) { el.amount.focus(); return; }
     if (draft.kind === 'payout' && !draft.method) return;
     const from = draft.from; // keep the direction on screen if this asks whose phone it is
-    if (!me && !(await askWho())) return;
+    if (!SOLO && !me && !(await askWho())) return;
     const entry = {
       id: uid(),
       kind: draft.kind,
@@ -836,8 +875,9 @@
       amount: cents,
       note: el.note.value.trim(),
       ts: Date.now(),
-      by: me,
+      by: me || 'a',
     };
+    if (SOLO) entry.approved = entry.ts;
     if (draft.kind === 'debt') entry.tag = draft.tag;
     else entry.method = draft.method;
     state.entries.push(entry);
@@ -852,14 +892,14 @@
     buzz();
     render();
     changed();
-    toast(`Sent to ${name(other(me))} to approve`, () => {
+    toast(SOLO ? `Added ${money(cents)}` : `Sent to ${name(other(me))} to approve`, () => {
       state.entries = state.entries.filter((x) => x.id !== entry.id);
       save();
       render();
     });
   });
 
-  // Settle up fills in a full payment; picking cash or e-transfer finishes it.
+  // Settle up fills in a full payment; picking how it was paid finishes it.
   el.settle.addEventListener('click', () => {
     const net = balance();
     const debtor = debtorOf(net);
@@ -903,9 +943,12 @@
   joinFromLink();
   window.addEventListener('hashchange', () => { if (joinFromLink()) syncNow(); });
 
+  $('.currency').textContent = SYMBOL;
+  el.bumps.innerHTML = BUMPS.map((n) => `<button type="button" data-add="${n}">+${n}</button>`).join('');
+
   render();
   syncNow();
-  if (!me) askWho();
+  if (!me && !SOLO) askWho();
   // pick up the other phone's changes when coming back to the app
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && !saveTimer) syncNow();

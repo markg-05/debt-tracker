@@ -642,3 +642,6 @@ button:disabled { cursor: default; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
 }
+
+/* sync controls are hidden when config.js has no Supabase project */
+[data-sync-only][hidden] { display: none !important; }

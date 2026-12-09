@@ -9,7 +9,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="The Tab">
-  <meta name="description" content="A running tab between two friends.">
+  <meta name="description" content="A running tab between two friends: log who owes whom, record payments, and see who's up.">
   <title>The Tab</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
@@ -84,13 +84,7 @@
         <input id="amount" inputmode="decimal" placeholder="0" aria-label="Amount" enterkeyhint="done">
       </label>
 
-      <div class="bumps" id="bumps">
-        <button type="button" data-add="5">+5</button>
-        <button type="button" data-add="10">+10</button>
-        <button type="button" data-add="20">+20</button>
-        <button type="button" data-add="50">+50</button>
-        <button type="button" data-add="100">+100</button>
-      </div>
+      <div class="bumps" id="bumps"></div>
 
       <div class="chips" id="tags" role="group" aria-label="Tag"></div>
       <div class="methods" id="methods" role="radiogroup" aria-label="Payment method" hidden></div>
@@ -132,14 +126,14 @@
       </div>
       <div class="group">
         <h4>Sync</h4>
-        <label class="field"><span>Passcode</span><input id="passcodeInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="xxxx-xxxx-xxxx"></label>
-        <p class="hint">Both phones share the tab through a database locked with this passcode. Enter it once per phone, or send the other phone an invite link.</p>
+        <label class="field" data-sync-only><span>Passcode</span><input id="passcodeInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="xxxx-xxxx-xxxx"></label>
+        <p class="hint" id="syncHint"></p>
         <div class="list">
-          <button type="button" id="whoBtn">
+          <button type="button" id="whoBtn" data-sync-only>
             <svg viewBox="0 0 24 24" class="i" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1.2-3.3 3.9-5 7-5s5.8 1.7 7 5"/></svg>
             <span>This phone</span>
           </button>
-          <button type="button" id="inviteBtn">
+          <button type="button" id="inviteBtn" data-sync-only>
             <svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M10.5 13.5a3.5 3.5 0 0 0 5 0l3-3a3.5 3.5 0 0 0-5-5l-1 1M13.5 10.5a3.5 3.5 0 0 0-5 0l-3 3a3.5 3.5 0 0 0 5 5l1-1"/></svg>
             <span>Share invite link</span>
           </button>
@@ -169,8 +163,8 @@
       <h3>Whose phone is this?</h3>
       <p class="hint">Every entry needs an OK from both of you. Adding one counts as yours; the other person approves it on their phone.</p>
       <div class="actions">
-        <button class="secondary" value="a" id="whoA">Mark</button>
-        <button class="secondary" value="b" id="whoB">Milo</button>
+        <button class="secondary" value="a" id="whoA"></button>
+        <button class="secondary" value="b" id="whoB"></button>
       </div>
     </form>
   </dialog>
@@ -187,6 +181,7 @@
     </form>
   </dialog>
 
+  <script src="config.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

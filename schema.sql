@@ -1,25 +1,46 @@
--- The Tab (markg-05/debt-tracker): a running tab between two friends.
--- Data lives in the unexposed `tab` schema; the app only reaches it through
--- public.tab_sync, which checks a shared passcode.
+-- The Tab: database for syncing a shared tab between two phones.
+--
+-- Run this once in the SQL editor of a new Supabase project, then set the
+-- passcode (last statement in this file).
+--
+-- Data lives in a `tab` schema the Data API doesn't expose. The app only
+-- reaches it through public.tab_sync, which checks a shared passcode, and the
+-- keep-alive job calls public.tab_ping, which returns nothing about the tab.
 
 create schema if not exists tab;
 revoke all on schema tab from public, anon, authenticated;
 
+-- One row: the sha256 of the shared passcode.
 create table tab.config (
   id boolean primary key default true check (id),
   key_hash text not null -- hex sha256 of the shared passcode
 );
 
+-- One row per entry. The two people are seats 'a' and 'b'; their names live
+-- on each phone, not here.
 create table tab.entries (
   id text primary key check (char_length(id) between 1 and 40),
   kind text not null check (kind in ('debt', 'payout')),
-  from_seat text not null check (from_seat in ('a', 'b')),
-  amount integer not null check (amount > 0),
-  tag text check (char_length(tag) <= 20),
-  method text check (char_length(method) <= 20),
+  from_seat text not null check (from_seat in ('a', 'b')),  -- who owes, or who paid
+  amount integer not null check (amount > 0),               -- in cents
+  tag text check (char_length(tag) <= 20),                  -- debts: a tag id from config.js
+  method text check (char_length(method) <= 20),            -- payments: a method id from config.js
   note text not null default '' check (char_length(note) <= 80),
-  ts bigint not null,
+  ts bigint not null,                                       -- ms since epoch, set by the phone
+
+  -- Each entry needs both people's OK. `by_seat` added it (that's one OK);
+  -- `approved` is set when the other person approves. Only approved entries count.
+  by_seat text check (by_seat in ('a', 'b')),
+  approved bigint,
+
+  -- Deleting an approved entry also needs the other person's OK. A request is
+  -- open while delete_asked is newer than delete_refused; `deleted` is set when
+  -- it's approved. Rows are never hard-deleted, so deletions reach both phones.
+  delete_asked bigint,
+  delete_by text check (delete_by in ('a', 'b')),
+  delete_refused bigint,
   deleted bigint,
+
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -28,19 +49,7 @@ alter table tab.config enable row level security;
 alter table tab.entries enable row level security;
 revoke all on all tables in schema tab from public, anon, authenticated;
 
--- The Tab: each entry needs both people's OK. `by_seat` added it (that's one OK);
--- `approved` is set when the other person approves. Only approved entries count.
-alter table tab.entries
-  add column by_seat text check (by_seat in ('a', 'b')),
-  add column approved bigint;
-
--- Deleting an approved entry also needs the other person's OK. A request is open
--- while delete_asked is newer than delete_refused; `deleted` is set when it's approved.
-alter table tab.entries
-  add column delete_asked bigint,
-  add column delete_by text check (delete_by in ('a', 'b')),
-  add column delete_refused bigint;
-
+-- Check the passcode, merge in what the phone sends, return every entry.
 create or replace function public.tab_sync(p_key text, p_entries jsonb default '[]'::jsonb)
 returns jsonb
 language plpgsql
@@ -97,9 +106,10 @@ $$;
 revoke all on function public.tab_sync(text, jsonb) from public, anon, authenticated;
 grant execute on function public.tab_sync(text, jsonb) to anon;
 
--- Keep-alive: Supabase pauses Free projects after a week without enough database
--- activity. A scheduled GitHub Action calls this every couple of days. It runs a
--- real query but returns nothing about the tab, so it needs no passcode.
+-- Keep-alive: Supabase pauses Free projects after a week without enough
+-- database activity. .github/workflows/keepalive.yml calls this every couple
+-- of days. It runs a real query but returns nothing about the tab, so it needs
+-- no passcode.
 create or replace function public.tab_ping()
 returns text
 language plpgsql
@@ -116,5 +126,5 @@ $$;
 revoke all on function public.tab_ping() from public, anon, authenticated;
 grant execute on function public.tab_ping() to anon;
 
--- Then set the passcode:
+-- Finally, set the passcode both phones will use (pick something long):
 -- insert into tab.config (key_hash) values (encode(sha256(convert_to('your-passcode', 'UTF8')), 'hex'));
