@@ -2,15 +2,16 @@
 
 ## How a tab is protected
 
-The Tab is meant for two people who trust each other with a shared passcode. It is not a multi-user service with accounts.
+The Tab is for two people. Each signs in with their own account; the server decides who may do what.
 
-- **The publishable key is public.** It ships to every browser in `config.js`. By itself it can call only two functions: `tab_sync`, which rejects any request without the right passcode, and `tab_ping`, which returns `"ok"`. The `tab` schema and its tables are not exposed through the Data API.
-- **The passcode is the lock.** Anyone with the passcode can read and add to the tab. The database stores only its SHA-256 hash. Use a long passcode, since the publishable key lets anyone try guesses against `tab_sync`.
-- **Invite links carry the passcode** in the URL fragment (`#join=…`), which browsers don't send to the server. The app removes it from the address bar right after reading it. Still, treat an invite link like the passcode itself.
-- **Approvals are a fairness feature, not access control.** Both phones hold the same passcode, so the server can't tell them apart. The approval flow keeps honest people in sync; it doesn't stop someone with the passcode from writing directly to `tab_sync`.
+- **Accounts.** You sign in with a one-time code sent to your email (Supabase Auth). There are no passwords to leak or reuse.
+- **Seats.** `tab.members` maps each of the two seats to an email. Only a signed-in account with a confirmed email in that table can read or change the tab; anyone else gets nothing. Removing a row takes effect immediately, even for someone who is signed in. With the **Before User Created** hook on (see README.md), other emails can't create an account at all.
+- **The server enforces approvals.** `tab_sync` accepts only the changes the caller's seat may make: you add entries as yourself, only the other person approves them, and an approved entry is deleted only when the other person OKs your request. A modified app can't approve its own entries or act as the other person.
+- **The publishable key is public.** It ships to every browser in `config.js`. Without a signed-in account it can call only `tab_ping`, which returns `"ok"`, and Supabase's sign-in endpoints. The `tab` schema and its tables are not exposed through the Data API.
+- **Signing out clears the phone.** Sign out (Settings) removes the session and the cached tab from that device, and revokes the session on the server.
 - **Nothing is hard-deleted.** Deleted entries are kept as tombstones so the deletion reaches both phones.
 
-If you need real per-person authentication, that would be a substantial change (Supabase Auth plus row-level security), and a welcome discussion in an issue.
+What it doesn't protect against: someone who can read your email can sign in as you, and anyone with access to the Supabase project (dashboard or secret key) can change anything.
 
 ## Reporting a vulnerability
 

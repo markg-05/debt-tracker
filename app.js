@@ -51,17 +51,17 @@
     return n || fallback;
   };
   const DEFAULT_NAMES = { a: cfgName('a', 'Alex'), b: cfgName('b', 'Sam') };
-  const ME_KEY = 'thetab.me';
 
   // Supabase project from config.js; without one the tab stays on this device
   const DB = {
-    url: typeof CFG.supabaseUrl === 'string' && CFG.supabaseUrl.trim()
-      ? CFG.supabaseUrl.trim().replace(/\/+$/, '') + '/rest/v1/rpc/tab_sync'
-      : '',
+    url: typeof CFG.supabaseUrl === 'string' ? CFG.supabaseUrl.trim().replace(/\/+$/, '') : '',
     key: typeof CFG.supabaseKey === 'string' ? CFG.supabaseKey.trim() : '',
   };
   // single-device mode: nobody else to approve anything, so entries count right away
   const SOLO = !DB.url || !DB.key;
+
+  // left over from the passcode version
+  try { localStorage.removeItem('thetab.passcode'); localStorage.removeItem('thetab.me'); } catch {}
 
   let state = load();
   const draft = { kind: 'debt', from: 'b', tag: null, method: null };
@@ -79,12 +79,19 @@
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {}
   }
 
-  // whose phone this is; each entry needs an OK from both, and adding it is one
-  let me = (() => { try { return ['a', 'b'].includes(localStorage.getItem(ME_KEY)) ? localStorage.getItem(ME_KEY) : null; } catch { return null; } })();
-  function setMe(seat) {
-    me = seat;
-    try { localStorage.setItem(ME_KEY, seat); } catch {}
+  // The signed-in person's seat, 'a' or 'b'. The server assigns it to the account
+  // (tab.members) and reports it on every sync; it's kept here for offline use.
+  const SEAT_KEY = 'thetab.seat';
+  const AUTH_KEY = 'thetab.auth';
+  function storedSeat(userId) {
+    try {
+      const s = JSON.parse(localStorage.getItem(SEAT_KEY));
+      return s && userId && s.user === userId && ['a', 'b'].includes(s.seat) ? s.seat : null;
+    } catch { return null; }
   }
+  // until the auth client has loaded, go by the session it saved last time
+  const savedUserId = () => { try { return JSON.parse(localStorage.getItem(AUTH_KEY))?.user?.id || null; } catch { return null; } };
+  let me = SOLO ? null : storedSeat(savedUserId());
 
   const other = (p) => (p === 'a' ? 'b' : 'a');
   // a new debt starts as the other person owing whoever's phone this is
@@ -160,6 +167,7 @@
   // ───────── Elements ─────────
 
   const el = {
+    app: $('#app'),
     subtitle: $('#subtitle'),
     seatA: $('.seat[data-seat="a"]'),
     seatB: $('.seat[data-seat="b"]'),
@@ -482,7 +490,7 @@
   }
   // leave the entry in place and ask the other person to OK removing it
   async function askDelete(e) {
-    if (!me && !(await askWho())) return;
+    if (!(await ensureSeat())) return;
     const before = { delAsked: e.delAsked, delBy: e.delBy };
     markDeleteAsked(e);
     save();
@@ -542,30 +550,17 @@
   $('#openSettings').addEventListener('click', () => {
     $('#nameA').value = state.players.a;
     $('#nameB').value = state.players.b;
-    $('#passcodeInput').value = getPasscode();
     for (const node of document.querySelectorAll('[data-sync-only]')) node.hidden = SOLO;
-    $('#syncHint').textContent = SOLO
+    $('#syncTitle').textContent = SOLO ? 'Sync' : 'Account';
+    const email = session?.user?.email;
+    $('#syncHint').innerHTML = SOLO
       ? 'Sync is off, so the tab lives only on this device. Add a Supabase project in config.js to share it between two phones.'
-      : 'Both phones share the tab through a database locked with this passcode. Enter it once per phone, or send the other phone an invite link.';
-    $('#whoBtn span').textContent = me ? `This is ${name(me)}’s phone` : 'Choose whose phone this is';
+      : email
+        ? `Signed in as <b>${esc(email)}</b>${me ? ` (${esc(name(me))})` : ''}. You each sign in with your own email, and the tab syncs between your phones.`
+        : 'You each sign in with your own email, and the tab syncs between your phones.';
     settings.showModal();
   });
 
-  // whose phone is this?
-  const whoDlg = $('#whoami');
-  function askWho() {
-    $('#whoA').textContent = name('a');
-    $('#whoB').textContent = name('b');
-    whoDlg.returnValue = '';
-    whoDlg.showModal();
-    return new Promise((resolve) => {
-      whoDlg.addEventListener('close', () => {
-        if (['a', 'b'].includes(whoDlg.returnValue)) { setMe(whoDlg.returnValue); if (draft.kind === 'debt') defaultDebtor(); render(); }
-        resolve(me);
-      }, { once: true });
-    });
-  }
-  $('#whoBtn').addEventListener('click', () => { settings.close(); askWho(); });
   for (const [id, seat] of [['#nameA', 'a'], ['#nameB', 'b']]) {
     $(id).addEventListener('input', (e) => {
       state.players[seat] = e.target.value.trim() || DEFAULT_NAMES[seat];
@@ -585,7 +580,7 @@
       toast('Cleared');
       return;
     }
-    if (!me && !(await askWho())) return;
+    if (!(await ensureSeat())) return;
     const ok = await ask('Clear everything?', `Entries waiting for approval are removed now. ${name(other(me))} has to approve deleting the rest.`, 'Clear all', { danger: true });
     if (!ok) return;
     // tombstones, so the clear reaches the other phone too
@@ -604,15 +599,11 @@
   // ───────── Sync ─────────
   // The shared tab lives in a Supabase database (see schema.sql), reachable only
   // through one function, tab_sync: send it whatever this device has that the
-  // server might not, and it merges that in and hands back every entry. It's
-  // locked with a shared passcode, entered once per phone or opened from an
-  // invite link. The project's URL and publishable key come from config.js.
+  // server might not, and it merges that in and hands back every entry. Only a
+  // signed-in account with a seat can call it, and it accepts only the changes
+  // that seat may make. The project's URL and publishable key come from config.js.
 
-  const PASSCODE_KEY = 'thetab.passcode';
   const SAVE_DELAY = 6000; // longer than the undo window, so undone actions never leave the device
-
-  const getPasscode = () => { try { return localStorage.getItem(PASSCODE_KEY) || ''; } catch { return ''; } };
-  const setPasscode = (p) => { try { p ? localStorage.setItem(PASSCODE_KEY, p) : localStorage.removeItem(PASSCODE_KEY); } catch {} };
 
   function clean(e) {
     if (!e || typeof e.id !== 'string' || !Number.isInteger(e.amount) || e.amount <= 0) return null;
@@ -638,7 +629,8 @@
     let changed = false;
     for (const e of list) {
       const cur = byId.get(e.id);
-      if (!cur) { byId.set(e.id, e); changed = true; continue; }
+      // a copy: `remote` holds the same objects, and must not see local edits
+      if (!cur) { byId.set(e.id, { ...e }); changed = true; continue; }
       if (e.deleted && !cur.deleted) { cur.deleted = e.deleted; changed = true; }
       if (e.approved && !cur.approved) { cur.approved = e.approved; changed = true; }
       if (e.delAsked > (cur.delAsked || 0)) { cur.delAsked = e.delAsked; cur.delBy = e.delBy; changed = true; }
@@ -646,6 +638,27 @@
     }
     if (changed) state.entries = [...byId.values()];
     return changed;
+  }
+
+  // After a sync the server's word is final for everything this device sent: a
+  // change it turned down (say, deleting an entry the other person approved in
+  // the meantime) is undone here, and an entry it didn't take is dropped.
+  // Anything changed again while the sync was out keeps its local version and
+  // goes out next time.
+  function reconcile(list, sent) {
+    const server = new Map(list.map((e) => [e.id, e]));
+    const sentAs = new Map(sent.map((e) => [e.id, JSON.stringify(e)]));
+    let changed = false;
+    const next = [];
+    for (const e of state.entries) {
+      const as = sentAs.get(e.id);
+      if (as === undefined || JSON.stringify(clean(e)) !== as) { next.push(e); continue; }
+      const r = server.get(e.id);
+      if (!r) { changed = true; continue; }
+      if (JSON.stringify(r) !== as) { next.push({ ...r }); changed = true; } else next.push(e);
+    }
+    state.entries = next;
+    return absorb(list) || changed;
   }
 
   // the server's entries as of the last sync; null until the first one
@@ -663,14 +676,12 @@
   }
 
   async function exchange(entries) {
-    const res = await fetch(DB.url, {
-      method: 'POST',
-      cache: 'no-store',
-      headers: { apikey: DB.key, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ p_key: getPasscode(), p_entries: entries }),
-    });
-    if (!res.ok) throw Object.assign(new Error('sync'), { status: res.status });
-    return (await res.json()).map(clean).filter(Boolean);
+    const { data, error, status } = await sb.rpc('tab_sync', { p_entries: entries });
+    if (error) throw Object.assign(new Error(error.message), { status, code: error.code });
+    return {
+      seat: ['a', 'b'].includes(data?.seat) ? data.seat : null,
+      entries: (Array.isArray(data?.entries) ? data.entries : []).map(clean).filter(Boolean),
+    };
   }
 
   const serialize = () => JSON.stringify({
@@ -691,8 +702,6 @@
     renderSyncStatus();
   }
 
-  const needsPasscode = () => sync.status === 'locked' || (sync.status === 'error' && sync.error === 403);
-
   function renderSyncStatus() {
     const btn = $('#syncBtn');
     const time = sync.at ? new Date(sync.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
@@ -701,11 +710,10 @@
       pending: ['Saving…', 'Saves a few seconds after each change'],
       syncing: ['Syncing…', 'Talking to the server'],
       ok: [`Synced ${time}`, 'Tap to check for new entries'],
-      locked: ['Not set up', 'Add the passcode in Settings to sync'],
+      signedout: ['Signed out', 'Sign in to sync'],
+      noseat: ['No access', 'This account isn’t on the tab yet'],
       local: ['On this device', 'Sync is off: add a Supabase project in config.js to share the tab'],
-      error: sync.error === 403
-        ? ['Wrong passcode', 'The server rejected the passcode — check it in Settings']
-        : ['Offline', 'Couldn’t reach the server. Changes are kept here; tap to retry'],
+      error: ['Offline', 'Couldn’t reach the server. Changes are kept here; tap to retry'],
     }[sync.status];
     $('#syncStatus').textContent = label;
     btn.title = title;
@@ -718,16 +726,35 @@
     if (SOLO) { setStatus('local'); return Promise.resolve(); }
     if (syncing) { again = true; return syncing; }
     // checked out here: returning inside the async body would clear `syncing` before it's set
-    if (!getPasscode()) { setStatus('locked'); return Promise.resolve(); }
+    if (!sb) { setStatus('error'); return Promise.resolve(); }
+    if (!session) { setStatus('signedout'); return Promise.resolve(); }
     syncing = (async () => {
       try {
         setStatus('syncing');
         // the server merges atomically, so both phones saving at once is fine
-        remote = await exchange(unsent().map(clean).filter(Boolean));
-        if (absorb(remote)) { save(); render(); }
+        const sent = unsent().map(clean).filter(Boolean);
+        const res = await exchange(sent);
+        remote = res.entries;
+        if (reconcile(res.entries, sent)) save();
+        setSeat(res.seat);
+        render();
         setStatus('ok');
       } catch (err) {
-        setStatus('error', err.status || 0);
+        if (err.code === '42501') {
+          // signed in, but this account holds no seat (or no longer does)
+          me = null;
+          try { localStorage.removeItem(SEAT_KEY); } catch {}
+          setStatus('noseat');
+          showGate('noseat');
+        } else if (err.status === 401) {
+          // the session is no longer good (revoked, or the account is gone): try a
+          // fresh token once; if Supabase rejects that too, it signs this device out
+          const { error } = await sb.auth.refreshSession();
+          if (!error) again = true;
+          else setStatus(error.status ? 'signedout' : 'error');
+        } else {
+          setStatus('error', err.status || 0);
+        }
       } finally {
         syncing = null;
         if (again) { again = false; syncNow(); }
@@ -744,24 +771,273 @@
     setStatus('pending');
   }
 
-  // tapping the status syncs; without a working passcode it opens Settings instead
+  // tapping the status syncs, or goes back to signing in
   $('#syncBtn').addEventListener('click', () => {
     if (SOLO) { toast('Sync is off. See config.js to set it up'); return; }
-    if (!needsPasscode()) { syncNow(); return; }
-    $('#openSettings').click();
-    $('#passcodeInput').focus();
-  });
-  const passcodeInput = $('#passcodeInput');
-  passcodeInput.addEventListener('change', () => {
-    setPasscode(passcodeInput.value.trim());
+    if (sync.status === 'noseat') { showGate('noseat'); return; }
+    if (sync.status === 'signedout' && !session) { showGate(); return; }
     syncNow();
   });
 
-  // the invite link carries the passcode, so the other phone is set up in one tap
-  const inviteBtn = $('#inviteBtn');
-  inviteBtn.addEventListener('click', async () => {
-    if (!getPasscode()) { passcodeInput.focus(); return; }
-    const url = `${location.origin}${location.pathname}#join=${encodeURIComponent(getPasscode())}`;
+  // ───────── Accounts ─────────
+  // Each person signs in with their email and a one-time code; no passwords. The
+  // seat comes from the server (tab.members), so there's nothing to set up per
+  // phone. Signing out clears the tab from this device.
+
+  const PENDING_KEY = 'thetab.signin'; // where the last code went, so a reload lands back on the code step
+  const CODE_TTL = 60 * 60 * 1000;     // Supabase's default code lifetime
+  const RESEND_WAIT = 60 * 1000;       // and how often it lets you ask for another
+
+  const sb = !SOLO && window.supabase
+    ? window.supabase.createClient(DB.url, DB.key, {
+        auth: { storageKey: AUTH_KEY, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+      })
+    : null;
+  let session = null;
+
+  function setSeat(seat) {
+    if (!seat || !session) return;
+    try { localStorage.setItem(SEAT_KEY, JSON.stringify({ user: session.user.id, seat })); } catch {}
+    if (seat === me) return;
+    me = seat;
+    if (draft.kind === 'debt') defaultDebtor();
+  }
+
+  // adding, deleting and clearing need to know whose they are
+  async function ensureSeat() {
+    if (SOLO || me) return true;
+    await syncNow();
+    if (!me && sync.status !== 'noseat') toast('Sync once first so the tab knows it’s you');
+    return !!me;
+  }
+
+  const pendingSignIn = () => {
+    try {
+      const p = JSON.parse(localStorage.getItem(PENDING_KEY));
+      return p && typeof p.email === 'string' && Number.isFinite(p.at) ? p : null;
+    } catch { return null; }
+  };
+  const setPendingSignIn = (p) => {
+    try { p ? localStorage.setItem(PENDING_KEY, JSON.stringify(p)) : localStorage.removeItem(PENDING_KEY); } catch {}
+  };
+
+  const gate = {
+    root: $('#gate'),
+    email: $('#gateEmail'),
+    emailInput: $('#gateEmailInput'),
+    send: $('#gateSend'),
+    code: $('#gateCode'),
+    codeInput: $('#gateCodeInput'),
+    codeTo: $('#gateCodeTo'),
+    verify: $('#gateVerify'),
+    resend: $('#gateResend'),
+    noSeat: $('#gateNoSeat'),
+    noSeatText: $('#gateNoSeatText'),
+    error: $('#gateError'),
+    step: null,
+    busy: false,
+    tick: 0,
+  };
+
+  // step: 'email', 'code' or 'noseat'; with none, picks up a code sent within the hour
+  function showGate(step, message = '') {
+    const p = pendingSignIn();
+    if (!step) step = p && Date.now() - p.at < CODE_TTL && !session ? 'code' : 'email';
+    gate.step = step;
+    gate.root.hidden = false;
+    el.app.hidden = true;
+    for (const d of document.querySelectorAll('dialog[open]')) d.close();
+    gate.email.hidden = step !== 'email';
+    gate.code.hidden = step !== 'code';
+    gate.noSeat.hidden = step !== 'noseat';
+    gateError(message);
+    if (step === 'email') {
+      if (!gate.emailInput.value && p) gate.emailInput.value = p.email;
+      renderSend();
+      setTimeout(() => gate.emailInput.focus(), 50);
+    } else if (step === 'code') {
+      gate.codeTo.textContent = p ? p.email : '';
+      gate.codeInput.value = '';
+      renderVerify();
+      setTimeout(() => gate.codeInput.focus(), 50);
+    } else {
+      const email = session?.user?.email || 'This account';
+      gate.noSeatText.textContent = `${email} isn’t on the tab yet. Ask whoever set it up to add it for ${name('a')} or ${name('b')}, then try again.`;
+    }
+    clearInterval(gate.tick);
+    if (step === 'code') gate.tick = setInterval(renderResend, 1000);
+    renderResend();
+  }
+
+  function hideGate() {
+    clearInterval(gate.tick);
+    gate.step = null;
+    gate.root.hidden = true;
+    el.app.hidden = false;
+  }
+
+  function gateError(message) {
+    gate.error.textContent = message;
+    gate.error.hidden = !message;
+  }
+
+  function setBusy(busy) {
+    gate.busy = busy;
+    gate.root.setAttribute('aria-busy', String(busy));
+    renderSend();
+    renderVerify();
+    renderResend();
+  }
+
+  const emailValue = () => gate.emailInput.value.trim().toLowerCase();
+  const looksLikeEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+  const codeValue = () => gate.codeInput.value.replace(/\D/g, '');
+
+  function renderSend() {
+    gate.send.disabled = gate.busy || !looksLikeEmail(emailValue());
+    gate.send.textContent = gate.busy && gate.step === 'email' ? 'Sending…' : 'Email me a code';
+  }
+  function renderVerify() {
+    gate.verify.disabled = gate.busy || codeValue().length < 6;
+    gate.verify.textContent = gate.busy && gate.step === 'code' ? 'Checking…' : 'Sign in';
+  }
+  function renderResend() {
+    const p = pendingSignIn();
+    const wait = p ? Math.ceil((p.at + RESEND_WAIT - Date.now()) / 1000) : 0;
+    gate.resend.disabled = gate.busy || wait > 0;
+    gate.resend.textContent = wait > 0 ? `Send a new code in ${wait}s` : 'Send a new code';
+  }
+
+  // Supabase Auth errors, in words
+  function authMessage(error, action) {
+    const code = error.code || '';
+    if (error.name === 'AuthRetryableFetchError' || error.status === 0 || error.status >= 500 && !code) {
+      return 'Couldn’t reach the server. Check your connection and try again.';
+    }
+    if (code === 'otp_expired') return 'That code is wrong or has expired. Check it, or send a new one.';
+    if (code === 'over_email_send_rate_limit') {
+      return /after \d+ seconds/.test(error.message)
+        ? `Wait ${error.message.match(/after (\d+) seconds/)[1]} seconds before asking for another code.`
+        : 'Too many emails sent for now. Wait a bit, then try again.';
+    }
+    if (code === 'over_request_rate_limit' || error.status === 429) {
+      return action === 'verify' ? 'Too many tries. Wait a few minutes, then try again.' : 'Too many requests. Wait a few minutes, then try again.';
+    }
+    if (code === 'email_address_not_authorized') return 'The tab can’t send email to this address yet. Ask whoever set it up to finish the email setup.';
+    if (code === 'email_address_invalid' || code === 'validation_failed') return 'That doesn’t look like an email address.';
+    if (code === 'signup_disabled' || code === 'otp_disabled' || (action === 'send' && error.status === 403)) {
+      return 'That email isn’t on the tab. Check for typos, or ask to be added.';
+    }
+    return error.message || 'Something went wrong. Try again.';
+  }
+
+  async function sendCode(email) {
+    if (!sb) { gateError('Couldn’t load sign-in. Check your connection and reload.'); return; }
+    gateError('');
+    setBusy(true);
+    const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } });
+    setBusy(false);
+    if (error) {
+      gateError(authMessage(error, 'send'));
+      // a code that's still on its way is fine to use
+      if (error.code === 'over_email_send_rate_limit' && pendingSignIn()?.email === email) showGate('code', gate.error.textContent);
+      return;
+    }
+    setPendingSignIn({ email, at: Date.now() });
+    showGate('code');
+  }
+
+  async function verifyCode() {
+    const p = pendingSignIn();
+    const token = codeValue();
+    if (!p || token.length < 6 || gate.busy) return;
+    gateError('');
+    setBusy(true);
+    const { error } = await sb.auth.verifyOtp({ email: p.email, token, type: 'email' });
+    setBusy(false);
+    if (error) {
+      gateError(authMessage(error, 'verify'));
+      gate.codeInput.select();
+      return;
+    }
+    // onAuthStateChange takes it from here
+    setPendingSignIn(null);
+  }
+
+  gate.email.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const email = emailValue();
+    if (!looksLikeEmail(email)) { gateError('That doesn’t look like an email address.'); return; }
+    if (!gate.busy) sendCode(email);
+  });
+  gate.emailInput.addEventListener('input', () => { gateError(''); renderSend(); });
+
+  gate.code.addEventListener('submit', (e) => { e.preventDefault(); verifyCode(); });
+  gate.codeInput.addEventListener('input', (e) => {
+    const digits = codeValue().slice(0, 10);
+    if (gate.codeInput.value !== digits) gate.codeInput.value = digits;
+    gateError('');
+    renderVerify();
+    // pasted or filled in from the email: no need to tap Sign in
+    if (digits.length >= 6 && (!e.inputType || e.inputType === 'insertFromPaste' || e.inputType === 'insertReplacementText')) verifyCode();
+  });
+  gate.resend.addEventListener('click', () => {
+    const p = pendingSignIn();
+    if (p && !gate.busy) sendCode(p.email);
+  });
+  $('#gateBack').addEventListener('click', () => {
+    setPendingSignIn(null);
+    showGate('email');
+  });
+  $('#gateRetry').addEventListener('click', async () => {
+    gateError('');
+    await syncNow();
+    if (sync.status === 'ok') hideGate();
+    else if (sync.status !== 'noseat') gateError('Couldn’t reach the server. Check your connection and try again.');
+  });
+  $('#gateSignOut').addEventListener('click', () => signOut({ confirm: false }));
+
+  // drop the tab from this device, so the next person to sign in starts clean
+  function forgetLocal() {
+    clearTimeout(saveTimer);
+    saveTimer = 0;
+    state.entries = [];
+    remote = null;
+    me = null;
+    save();
+    try { localStorage.removeItem(SEAT_KEY); } catch {}
+    setPendingSignIn(null);
+    render();
+  }
+
+  async function signOut({ confirm = true } = {}) {
+    if (settings.open) settings.close();
+    if (confirm) {
+      await syncNow();
+      const synced = sync.status === 'ok';
+      const ok = await ask(
+        'Sign out?',
+        synced
+          ? 'The tab is removed from this device. Sign in again to get it back.'
+          : 'This device couldn’t sync just now, so changes made here since the last sync will be lost.',
+        'Sign out',
+        { danger: !synced },
+      );
+      if (!ok) return;
+    }
+    forgetLocal();
+    // signs out here right away, even offline; also revokes this device's session on the server
+    if (sb) await sb.auth.signOut({ scope: 'local' });
+    session = null;
+    setStatus('signedout');
+    showGate('email');
+  }
+  $('#signOutBtn').addEventListener('click', () => signOut());
+
+  // a link to the app, for the other person to open and sign in
+  const shareBtn = $('#shareBtn');
+  shareBtn.addEventListener('click', async () => {
+    const url = `${location.origin}${location.pathname}`;
     if (navigator.share) {
       try { await navigator.share({ title: 'The Tab', url }); } catch {}
       return;
@@ -769,12 +1045,51 @@
     try {
       await navigator.clipboard.writeText(url);
       // the settings sheet covers the toast, so say it on the button
-      $('span', inviteBtn).textContent = 'Link copied';
-      setTimeout(() => { $('span', inviteBtn).textContent = 'Share invite link'; }, 2000);
+      $('span', shareBtn).textContent = 'Link copied';
+      setTimeout(() => { $('span', shareBtn).textContent = 'Share link to the app'; }, 2000);
     } catch {
-      prompt('Copy this invite link:', url);
+      prompt('Copy this link:', url);
     }
   });
+
+  // Every change to the session lands here: the saved one on load, signing in,
+  // and signing out (from this tab, another tab, or a session the server ended).
+  function onSession(event) {
+    if (!session) {
+      me = null;
+      setStatus('signedout');
+      showGate(event === 'INITIAL_SESSION' ? undefined : 'email');
+      return;
+    }
+    if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') return;
+    const seat = storedSeat(session.user.id);
+    if (seat !== me) {
+      me = seat;
+      if (draft.kind === 'debt') defaultDebtor();
+    }
+    setPendingSignIn(null);
+    hideGate();
+    render();
+    syncNow();
+  }
+
+  function startAuth() {
+    if (SOLO) return;
+    if (!sb) {
+      // the sign-in library didn't load (offline?): show what's saved if this
+      // device was signed in, and sync once the page is reloaded online
+      if (savedUserId()) setStatus('error');
+      else showGate('email', 'Couldn’t load sign-in. Check your connection and reload.');
+      return;
+    }
+    // until Supabase reports back, show whatever matches the session saved here
+    if (!savedUserId()) showGate();
+    sb.auth.onAuthStateChange((event, s) => {
+      session = s;
+      // don't call Supabase from inside this callback: it holds the auth lock
+      setTimeout(() => onSession(event), 0);
+    });
+  }
 
   // ───────── Backup ─────────
 
@@ -867,7 +1182,7 @@
     if (!cents) { el.amount.focus(); return; }
     if (draft.kind === 'payout' && !draft.method) return;
     const from = draft.from; // keep the direction on screen if this asks whose phone it is
-    if (!SOLO && !me && !(await askWho())) return;
+    if (!(await ensureSeat())) return;
     const entry = {
       id: uid(),
       kind: draft.kind,
@@ -932,23 +1247,15 @@
 
   // ───────── Boot ─────────
 
-  // opened from an invite link: keep the passcode, then drop it from the address bar
-  function joinFromLink() {
-    const join = new URLSearchParams(location.hash.slice(1)).get('join');
-    if (!join) return false;
-    setPasscode(join.trim());
-    history.replaceState(null, '', location.pathname + location.search);
-    return true;
-  }
-  joinFromLink();
-  window.addEventListener('hashchange', () => { if (joinFromLink()) syncNow(); });
+  // old invite links carried the passcode; don't leave it in the address bar
+  if (/(^|[#&])join=/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
 
   $('.currency').textContent = SYMBOL;
   el.bumps.innerHTML = BUMPS.map((n) => `<button type="button" data-add="${n}">+${n}</button>`).join('');
 
   render();
-  syncNow();
-  if (!me && !SOLO) askWho();
+  if (SOLO) syncNow();
+  else startAuth();
   // pick up the other phone's changes when coming back to the app
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && !saveTimer) syncNow();

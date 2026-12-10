@@ -11,7 +11,7 @@ python3 -m http.server 8080
 Open <http://localhost:8080>. Any static file server works.
 
 - With `config.js` left empty, the app runs in single-device mode, which covers most UI work.
-- To work on sync, create a throwaway Supabase project, run `schema.sql`, set a passcode, and put its URL and publishable key in `config.js`. Don't commit your own project's values in a pull request.
+- To work on sync, create a throwaway Supabase project (or a local one with `supabase start`), run `schema.sql`, add yourself to `tab.members`, and put its URL and publishable key in `config.js`. Don't commit your own project's values in a pull request.
 - To test approvals, open the app in two browser profiles (or a normal and a private window): each one keeps its own "whose phone is this".
 
 ## Guidelines

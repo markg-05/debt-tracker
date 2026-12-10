@@ -1,8 +1,8 @@
 // Settings for your copy of The Tab. Edit this file, commit it, and deploy.
 //
 // Everything here ends up in the browser, so nothing in it is secret: the
-// Supabase publishable key can't read or write anything without the passcode
-// (see README.md → "How sync works").
+// Supabase publishable key can't read or write the tab without a signed-in
+// account that holds a seat (see README.md → "How sync works").
 window.TAB_CONFIG = {
   // Your Supabase project (Project Settings → API). Leave both empty to run
   // without sync: the tab then lives only on the device you're using.

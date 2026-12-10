@@ -101,6 +101,8 @@ button:disabled { cursor: default; }
   .history { grid-column: 2; grid-row: 2 / span 3; padding-top: 0; }
 }
 
+.app[hidden] { display: none; }
+
 .card {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -604,8 +606,11 @@ button:disabled { cursor: default; }
 .sync-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-4); flex: none; }
 .sync-pill[data-status="ok"] .sync-dot { background: #30a46c; }
 .sync-pill[data-status="error"] .sync-dot { background: var(--danger); }
-.sync-pill[data-status="locked"] .sync-dot { background: #f5a524; }
-.sync-pill[data-status="error"], .sync-pill[data-status="locked"] { color: var(--text-2); }
+.sync-pill[data-status="signedout"] .sync-dot,
+.sync-pill[data-status="noseat"] .sync-dot { background: #f5a524; }
+.sync-pill[data-status="error"],
+.sync-pill[data-status="signedout"],
+.sync-pill[data-status="noseat"] { color: var(--text-2); }
 .sync-pill[data-status="syncing"] .sync-dot,
 .sync-pill[data-status="pending"] .sync-dot { animation: pulse 1s ease-in-out infinite alternate; }
 @keyframes pulse { to { opacity: 0.3; } }
@@ -645,3 +650,52 @@ button:disabled { cursor: default; }
 
 /* sync controls are hidden when config.js has no Supabase project */
 [data-sync-only][hidden] { display: none !important; }
+
+/* ───────── Sign in ───────── */
+
+.gate {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: calc(env(safe-area-inset-top) + 24px) 16px calc(env(safe-area-inset-bottom) + 24px);
+}
+.gate[hidden] { display: none; }
+.gate-card {
+  width: 100%;
+  max-width: 380px;
+  display: grid;
+  gap: 28px;
+}
+.gate-card > .wordmark { text-align: center; }
+.gate-step { display: grid; gap: 14px; }
+.gate-step[hidden] { display: none; }
+.gate h1 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.025em; }
+.gate .hint { margin-top: -6px; }
+.gate .hint b { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
+.gate .field input { height: 50px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
+.gate .field input:focus { box-shadow: inset 0 0 0 1px var(--line-strong); }
+.code-input { font-size: 22px !important; font-weight: 500; letter-spacing: 0.3em; font-variant-numeric: tabular-nums; }
+.code-input::placeholder { color: var(--text-4); }
+.gate-links { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.link-btn {
+  padding: 6px 2px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-2);
+  text-decoration: underline;
+  text-decoration-color: var(--text-4);
+  text-underline-offset: 3px;
+}
+.link-btn:hover:not(:disabled) { color: var(--text); }
+.link-btn:disabled { color: var(--text-3); text-decoration: none; }
+.gate-error {
+  margin: -14px 0 0;
+  padding: 10px 14px;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font-size: 14px;
+}
+.gate-error[hidden] { display: none; }
+.gate[aria-busy="true"] .primary { cursor: progress; }
